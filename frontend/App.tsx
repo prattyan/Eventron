@@ -37,6 +37,7 @@ const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
 const TermsPage = lazy(() => import('./components/TermsPage'));
 const PrivacyPage = lazy(() => import('./components/PrivacyPage'));
 const RefundPage = lazy(() => import('./components/RefundPage'));
+const LandingPage = lazy(() => import('./components/LandingPage'));
 const NotFound = lazy(() => import('./components/NotFound'));
 import CaptchaWidget from './components/CaptchaWidget';
 
@@ -1005,22 +1006,6 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (location.pathname === '/') {
-      if (currentUser) {
-        if (currentUser.role === 'admin') {
-          navigate('/admin', { replace: true });
-        } else if (currentUser.role === 'organizer') {
-          navigate('/organizer', { replace: true });
-        } else {
-          navigate('/explore', { replace: true });
-        }
-      } else {
-        setIsAuthModalOpen(true);
-      }
-    }
-  }, [location.pathname, currentUser, navigate]);
-
-  useEffect(() => {
     if (currentUser?.role === 'admin' && location.pathname === '/admin' && activeTab !== 'admin') {
       setActiveTab('admin');
     }
@@ -1294,20 +1279,14 @@ export default function App() {
 
   useEffect(() => {
     const fetchRecommendations = async () => {
-      if (!currentUser || currentUser.role !== 'attendee' || events.length === 0 || registrations.length === 0 || isAiUnavailable) return;
+      if (!currentUser || currentUser.role !== 'attendee' || events.length === 0 || isAiUnavailable) return;
 
       // Avoid refetching if we already have them to save tokens, unless forced (not implemented here)
       if (recommendedEvents.length > 0) return;
 
       setAreRecommendationsLoading(true);
       try {
-        const myRegs = registrations.filter(r => r.participantEmail === currentUser.email);
-        if (myRegs.length === 0) {
-          setAreRecommendationsLoading(false);
-          return;
-        }
-
-        const recs = await getVectorRecommendations(currentUser.id);
+        const recs = await getVectorRecommendations(currentUser.id, currentUser.email);
         setRecommendedEvents(recs);
       } catch (e: any) {
         console.error("Gemini Recommendation Error:", e);
@@ -1322,7 +1301,7 @@ export default function App() {
     };
 
     fetchRecommendations();
-  }, [currentUser, events, registrations, isAiUnavailable, recommendedEvents.length]);
+  }, [currentUser, events, isAiUnavailable, recommendedEvents.length]);
 
 
 
@@ -1438,7 +1417,7 @@ export default function App() {
     }
 
     setAuthLoading(true);
-    const user = await loginUser(authForm.email, authForm.password);
+    const { user, error, notFound } = await loginUser(authForm.email, authForm.password);
     setAuthLoading(false);
 
     if (user) {
@@ -1448,7 +1427,12 @@ export default function App() {
       navigateByRole(user);
       addToast(`Welcome back, ${user.name} !`, 'success');
     } else {
-      setAuthError('Incorrect email or password. Please try again.');
+      const msg = error || `No account found with this email id: ${authForm.email}. Please sign up first.`;
+      setAuthError(msg);
+      addToast(msg, 'error');
+      if (notFound) {
+        setIsAuthMode('signup');
+      }
       setCaptchaVerified(false);
       setCaptchaResetKey(k => k + 1);
     }
@@ -1465,7 +1449,7 @@ export default function App() {
 
     setAuthLoading(true);
 
-    const newUser = await registerUser({
+    const { user: newUser, error } = await registerUser({
       name: authForm.name,
       email: authForm.email,
       role: authForm.role
@@ -1480,7 +1464,9 @@ export default function App() {
       navigateByRole(newUser);
       addToast('Account created successfully!', 'success');
     } else {
-      setAuthError('This email is already registered. Try signing in instead.');
+      const msg = error || 'This email is already registered. Try signing in instead.';
+      setAuthError(msg);
+      addToast(msg, 'error');
       setCaptchaVerified(false);
       setCaptchaResetKey(k => k + 1);
     }
@@ -3165,19 +3151,37 @@ export default function App() {
 
                       {/* Social Login Button */}
                       <button
+                        type="button"
                         onClick={async () => {
                           setAuthLoading(true);
                           try {
                             const role = isAuthMode === 'signup' ? authForm.role : 'attendee';
-                            const user = await loginWithGoogle(role as 'organizer' | 'attendee');
+                            const mode = isAuthMode === 'signup' ? 'signup' : 'signin';
+                            const { user, error, email } = await loginWithGoogle(role as 'organizer' | 'attendee', mode);
                             if (user) {
                               setCurrentUser(user);
                               setIsAuthModalOpen(false);
                               navigateByRole(user);
-                              addToast('Welcome back!', 'success');
-                            } else addToast('Google Sign In failed', 'error');
-                          } catch (e) { console.error(e); addToast('Something went wrong', 'error'); }
-                          finally { setAuthLoading(false); }
+                              addToast(isAuthMode === 'signup' ? 'Account created successfully!' : 'Welcome back!', 'success');
+                            } else if (error === 'NO_ACCOUNT') {
+                              const msg = email
+                                ? `No account found with this email id: ${email}. Please sign up first.`
+                                : 'No account found with this email id. Please sign up first.';
+                              addToast(msg, 'error');
+                              setAuthError(msg);
+                              setIsAuthMode('signup');
+                              if (email) {
+                                setAuthForm(prev => ({ ...prev, email }));
+                              }
+                            } else {
+                              addToast(error || 'Google Sign In failed', 'error');
+                            }
+                          } catch (e: any) {
+                            console.error(e);
+                            addToast(e?.message || 'Something went wrong', 'error');
+                          } finally {
+                            setAuthLoading(false);
+                          }
                         }}
                         className="w-full flex items-center justify-center gap-2 bg-transparent text-white py-3.5 rounded-xl font-medium border border-zinc-700/80 hover:bg-zinc-800/50 transition-colors text-sm"
                       >
@@ -3258,7 +3262,7 @@ export default function App() {
     <header className="fixed top-6 left-0 right-0 z-50 px-4 sm:px-6 lg:px-8 pointer-events-none">
       <div className="max-w-7xl mx-auto pointer-events-auto">
         <div className={`liquid-glass rounded-full border px-4 sm:px-6 h-16 sm:h-20 flex items-center justify-between shadow-2xl animate-in slide-in-from-top-4 duration-1000 transition-all ${isScrolled ? 'bg-white/[0.02] backdrop-blur-[12px] border-white/20 shadow-sm' : 'border-white/10 backdrop-blur-xl'}`}>
-          <div className="flex items-center group cursor-pointer" onClick={() => handleTabChange('browse')}>
+          <div className="flex items-center group cursor-pointer" onClick={() => navigate('/')}>
             <div className="flex flex-col">
               <span className="text-xl sm:text-2xl font-black font-outfit tracking-tighter text-refraction drop-shadow-lg">
                 Eventron
@@ -5154,25 +5158,16 @@ export default function App() {
       <main className="pt-6 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto">
         <Routes>
           <Route path="/" element={
-            currentUser ? (
-              currentUser.role === 'admin' ? (
-                <Navigate to="/admin" replace />
-              ) : currentUser.role === 'organizer' ? (
-                <Navigate to="/organizer" replace />
-              ) : (
-                <Navigate to="/explore" replace />
-              )
-            ) : (
-              <div className="min-h-[80vh] flex flex-col items-center justify-center relative overflow-hidden rounded-[2rem] mt-6 border border-zinc-800">
-                <div className="absolute inset-0 bg-[url('/amadeus-moga-51lUmJT3g_Y-unsplash.jpg')] bg-cover bg-center opacity-30"></div>
-                <div className="absolute inset-0 bg-gradient-to-t from-[#16161a] via-[#16161a]/80 to-transparent"></div>
-                <div className="relative z-10 text-center px-4">
-                  <h1 className="text-5xl md:text-6xl font-black text-white mb-6 tracking-tight">Welcome to <span className="text-[#ff5c35]">Eventron</span></h1>
-                  <p className="text-lg md:text-xl text-zinc-400 max-w-2xl mx-auto mb-10">Sign in to discover and manage unforgettable events.</p>
-                  <button onClick={() => setIsAuthModalOpen(true)} className="px-8 py-4 bg-[#ff5c35] hover:bg-[#e04d2a] text-white rounded-full font-bold transition-all shadow-lg shadow-orange-900/20 text-sm uppercase tracking-widest">Sign In</button>
-                </div>
-              </div>
-            )
+            <Suspense fallback={<div className="pt-32 text-center text-slate-400"><Loader2 className="w-8 h-8 animate-spin mx-auto text-orange-500" /></div>}>
+              <LandingPage
+                events={events}
+                isAuthenticated={!!currentUser}
+                onSignIn={() => setIsAuthModalOpen(true)}
+                onExplore={() => navigate('/explore')}
+                onDashboard={() => currentUser && navigateByRole(currentUser)}
+                onSelectEvent={(event) => setSelectedEventForDetails(event)}
+              />
+            </Suspense>
           } />
           <Route path="/explore" element={currentUser?.role === 'organizer' ? <Navigate to="/organizer" replace /> : currentUser?.role === 'admin' ? <Navigate to="/admin" replace /> : renderEvents()} />
           <Route path="/browse" element={currentUser?.role === 'organizer' ? <Navigate to="/organizer" replace /> : currentUser?.role === 'admin' ? <Navigate to="/admin" replace /> : renderEvents()} />
@@ -5224,6 +5219,13 @@ export default function App() {
                 <li><a href="#" onClick={(e) => { e.preventDefault(); navigate('/terms'); window.scrollTo(0, 0); }} className="hover:text-orange-400 transition-colors">Terms and Conditions</a></li>
                 <li><a href="#" onClick={(e) => { e.preventDefault(); navigate('/privacy'); window.scrollTo(0, 0); }} className="hover:text-orange-400 transition-colors">Privacy Policy</a></li>
                 <li><a href="#" onClick={(e) => { e.preventDefault(); navigate('/refund'); window.scrollTo(0, 0); }} className="hover:text-orange-400 transition-colors">Refund & Cancellation Policy</a></li>
+                <li className="pt-2 text-slate-300">Legal Name: <span className="text-white font-medium">Prattyan Ghosh</span></li>
+                <li>
+                  Email:{' '}
+                  <a href="mailto:prattyanghosh@gmail.com" className="text-orange-400 hover:text-orange-300 transition-colors">
+                    prattyanghosh@gmail.com
+                  </a>
+                </li>
               </ul>
             </div>
           </div>
